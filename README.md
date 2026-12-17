@@ -1,59 +1,106 @@
-# Building a Game Engine with Rust from the Ground Up
+# Rust Game Engine
 
-This repository serves as the starting point for building a simple yet functional game engine using Rust. The project is designed to help you apply the concepts and skills you've learned throughout the Rust course. By completing this project, you'll gain hands-on experience with Rust's advanced features, including multi-threading, macros, and interoperability with C code.
+A small game engine built from scratch in Rust on top of a hand-rolled C/OpenGL/GLFW
+wrapper, plus two games built with it. This started from Udacity's
+[`cd13678-intro-to-rust-starter`](https://github.com/udacity/cd13678-intro-to-rust-starter)
+and implements the full project: C interop, FFI bindings, declarative macros, and a
+networked game using multithreading + message passing.
 
-## Getting Started
+## Layout
 
-When working on this project, you can choose between utilizing Udacity's VM environment or setting it all up on your local machine. If you prefer to use the Udacity VM, you can skip the local environment prerequisite steps and jump straight to the project instructions.
-
-### Local environment prerequisites
-
-While this project has no specific dependencies on any system, it was built on a Unix-based machine. So, if you're on Windows, I'd recommend using the Windows Subsystem for Linux (WSL), so all instructions here directly apply to your system.  
-
-For this project, you'll need to have Rust installed in your machine. If you haven't installed Rust yet, you can do so with:
-
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+starter/
+  opengl_wrapper_lib/   C library wrapping GLFW + legacy OpenGL (window, sprites, input)
+  c_test_game/          Udacity's sanity-check C game (two squares in a window)
+  my_game_engine/       The Rust game engine (library crate)
+    build.rs            Compiles opengl_wrapper_lib.c and links GLFW + GL
+    src/ffi.rs           extern "C" bindings + safe wrappers + GLFW key constants
+    src/macros.rs        Declarative macros (see below)
+    src/lib.rs            #[cfg(test)] suite for the engine (see "Testing" below)
+    examples/            One binary per test scenario, for visual verification on macOS
+  rust_test_game/       Required simple game: networked sprite spawner
+  pong/                 Optional extra game: Pong, with a simple AI paddle
+  Makefile              Build/test entry points (see below)
 ```
 
-Also, because we are dealing with C code in this project, you'll need to have a C compiler installed on your machine. You can install the `build-essential` package, which includes the GNU C Compiler (GCC) and other necessary tools:
+## Building
+
+Requires Rust (`rustup`) and GLFW (`brew install glfw` on macOS, `apt install
+libglfw3-dev` on Debian/Ubuntu).
 
 ```bash
-sudo apt update
-sudo apt install build-essential
+cd starter/my_game_engine && cargo build   # the engine
+cd starter/rust_test_game && cargo run     # the required game
+cd starter/pong && cargo run               # the optional game
 ```
 
-Finally, you'll need to have GLFW installed in your machine. GLFW is a C library that will be the foundation of our game engine. You can install it with:
+## The engine
+
+### FFI (`my_game_engine::ffi`)
+
+Safe Rust wrappers around every function in `opengl_wrapper_lib.h`
+(`create_window`, `spawn_sprite`, `draw_sprite`, `update_sprite_pos`, `tick_window`,
+`clear`, `should_close`, `is_key_pressed`), plus the `GLFW_KEY_*`/`GLFW_PRESS`
+constants. `draw_sprite` and `update_sprite_pos` are `unsafe fn` since they dereference
+a caller-supplied pointer — the macros below are the safe way to use them.
+
+### Macros (`my_game_engine::{...}`)
+
+- `start_window_and_game_loop!` — creates the window and runs `on_start` once,
+  `on_update` every frame until the window should close, then `on_exit`.
+- `on_key_press!(key, { ... })` — runs a block when a key is currently down.
+- `spawn_sprite!(x, y, w, h, r, g, b)` — spawns a sprite and renders its first frame.
+- `move_sprite!(sprite, x, y[, clear])` — moves + re-renders a sprite; add `clear` to
+  clear the screen first.
+- `tick!([millis])` — swaps buffers/polls events and sleeps (default ~60fps).
+- `change_sprite_color!(other, r, g, b)` — spawns a same-size/position sprite in a
+  different color.
+
+### Testing
+
+`starter/my_game_engine/src/lib.rs` implements the five required tests
+(`test_simple_game_loop`, `test_sprite_rendering`, `test_screen_clearing`,
+`test_key_presses`, `test_sprite_position_update`) using the macros above, runnable
+with `make test-rust` from `starter/`.
+
+**macOS caveat:** GLFW's Cocoa backend only allows window/GL calls from the process's
+real main thread. Rust's test harness runs every `#[test]` on its own worker thread
+(confirmed by reproducing the crash directly — calling `ffi::create_window` from a
+`std::thread::spawn`'d thread reliably crashes with `SIGTRAP`, while the identical call
+from an actual `fn main()` works fine). So on macOS, `make test-rust` will crash even
+though the implementation is correct — it's expected to work as-is on Linux (e.g. the
+Udacity VM), where GLFW's X11 backend has no such restriction.
+
+For visual verification on macOS, `my_game_engine/examples/` mirrors each test as a
+plain binary (so it really does run on the main thread):
 
 ```bash
-sudo apt install libglfw3 libglfw3-dev
+make test-rust-macos-demo   # from starter/, runs all five as `cargo run --example`
 ```
 
-### Running the Test C Game
+## `rust_test_game` (required)
 
-To start with your project, clone this repository to your local machine:
+Press **Space** to request a random sprite (position/size/color) from a public demo
+API. The endpoint intentionally takes 1-5 seconds to respond, so the request runs on a
+dedicated `networking` thread — the game loop never blocks on it:
 
-```bash
-git clone https://github.com/udacity/intro-to-rust-starter.git
-# or, git clone git@github.com:udacity/intro-to-rust-starter.git
-```
+- `networking::spawn()` starts the thread and returns a `CommandSender` (main →
+  network: `FetchSprite` / `Quit`) and a `SpriteDataReceiver` (network → main:
+  `SpriteData`), both newtype wrappers around `std::sync::mpsc` channels.
+- Each game loop iteration, the main thread `try_recv()`s for new sprite data
+  (non-blocking) and spawns a sprite when it arrives.
+- On exit, the main thread sends `Quit` and `join()`s the networking thread.
 
-To ensure you are set up correctly, you can run the test C game that comes with this project. You can build and run the test game with:
+`cargo test -- --ignored` in that crate runs an integration test that exercises the
+real endpoint through the channels end-to-end (fetch → deliver → verify), independent
+of the GUI.
 
-```bash
-cd intro-to-rust-starter/starter
-make run-c
-```
+## `pong` (optional)
 
-You should see the following pop-up window:
-
-![readme_image_assets/img.png](readme_image_assets/img.png)
-
-### Starting the Rust Game Engine
-
-With this done, we are ready to start creating our game engine project. Inside the `starter` folder, create a new Rust library project called `my_game_engine` (or whatever name you prefer), and then refer to the project instructions in the Udacity website to start building your game engine.
-
-> Note: If you choose another name for your engine, you must update the references to `my_game_engine` in the `starter` folder's `Makefile` to reflect the new name.
+A Pong clone: Up/Down move the left (green) paddle, the right (blue) paddle is a
+simple AI that chases the ball's vertical center, and the ball bounces off walls and
+paddles with the serve angle seeded from the system clock. Scores print to the
+console (the engine only draws colored rectangles — there's no text rendering).
 
 ## License
 

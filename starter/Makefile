@@ -30,3 +30,16 @@ test-rust:
 	cargo test --manifest-path ./my_game_engine/Cargo.toml tests::test_screen_clearing -- --nocapture --ignored
 	cargo test --manifest-path ./my_game_engine/Cargo.toml tests::test_key_presses -- --nocapture --ignored
 	cargo test --manifest-path ./my_game_engine/Cargo.toml tests::test_sprite_position_update -- --nocapture --ignored
+
+# GLFW's Cocoa backend requires window/GL calls on the real main thread, but `cargo test`
+# runs each #[test] on a worker thread, which crashes on macOS (not on Linux's X11 backend,
+# which is what test-rust above assumes). These run the same scenarios as plain binaries
+# instead, so they stay on the real main thread. See README.md for details.
+.PHONY: test-rust-macos-demo
+test-rust-macos-demo:
+	@echo "Running visual engine demos on the main thread (macOS-friendly)..."
+	cargo run --manifest-path ./my_game_engine/Cargo.toml --example test_simple_game_loop
+	cargo run --manifest-path ./my_game_engine/Cargo.toml --example test_sprite_rendering
+	cargo run --manifest-path ./my_game_engine/Cargo.toml --example test_screen_clearing
+	cargo run --manifest-path ./my_game_engine/Cargo.toml --example test_key_presses
+	cargo run --manifest-path ./my_game_engine/Cargo.toml --example test_sprite_position_update
