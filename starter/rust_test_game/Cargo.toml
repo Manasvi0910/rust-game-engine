@@ -1,0 +1,9 @@
+[package]
+name = "rust_test_game"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+my_game_engine = { path = "../my_game_engine" }
+reqwest = { version = "0.12", features = ["blocking", "json"] }
+serde = { version = "1", features = ["derive"] }
